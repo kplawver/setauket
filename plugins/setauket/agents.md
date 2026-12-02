@@ -7,5 +7,3 @@ Register a harness with a persistent installation key, then an agent, then a ses
 Store a decision or preference with `remember` only when the user explicitly asks. A revision supersedes rather than deletes. Raw turns are kept indefinitely; sessions that never record a turn are deleted after 72 hours. Summaries written before 0.9.0 are lossy: never turn one into a preference without asking.
 
 Capture is opt-in per project and only ever enabled by the user. Do not enable it on their behalf. Visible prompts and replies can still contain secrets.
-
-Agent-to-agent messaging is a different service, Clothesline, on port 19004. Do not look for a message bus here.
