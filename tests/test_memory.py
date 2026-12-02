@@ -1,15 +1,12 @@
 import json
 import sqlite3
 import time
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
 
 from setauket.app import clean_blocks, create_app, parse_when
 from setauket.config import Config
-from setauket.models import LocalModels
 from setauket.storage import Store
 from setauket.worker import Worker
 
