@@ -17,16 +17,8 @@ VECTOR = [0.1] * 384
 
 
 class FakeModels:
-    text_path = Path("/missing")
-
     def embed(self, text, query=False):
         return VECTOR
-
-    def summarize(self, turns):
-        return "Summary of " + str(len(turns)) + " turns"
-
-    def unload_text(self):
-        pass
 
 
 def run_cli(command: list[str], data_dir: Path, check: bool = True) -> subprocess.CompletedProcess:
@@ -75,7 +67,7 @@ def test_backup_and_restore_roundtrip(seeded, tmp_path):
     check = sqlite3.connect(backup)
     try:
         assert check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
     finally:
         check.close()
 
@@ -88,7 +80,7 @@ def test_backup_and_restore_roundtrip(seeded, tmp_path):
     restored = Store(restored_db)
     with restored.connect() as db:
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
 
     # Attribution and history survived the round trip.
     session = restored.get_session(ids["session"])

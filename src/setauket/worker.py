@@ -1,4 +1,4 @@
-"""Durable embedding work and catch-up archival in one background thread."""
+"""Durable embedding work and stale-session cleanup in one background thread."""
 
 import logging
 import threading
@@ -6,14 +6,10 @@ import time
 
 import sqlite_vec
 
-from setauket.models import TEXT_REPO, LocalModels
+from setauket.models import LocalModels
 from setauket.storage import Store
 
 log = logging.getLogger(__name__)
-
-# Compaction slices a session into 25-turn segments so each summarizer call sees a bounded
-# transcript; whole-session map/combine passes degenerated on long sessions.
-SEGMENT_TURNS = 25
 
 
 class Worker:
@@ -28,13 +24,18 @@ class Worker:
     def stop(self):
         self.stop_event.set()
         self.thread.join(timeout=10)
-        self.models.unload_text()
 
     def sweep(self, now: float | None = None):
         now = now or time.time()
         with self.store.connect() as db:
+            # Only queue genuinely discardable sessions: ones with turns (never archived now)
+            # or capture/import references (discard refuses them) would requeue no-op jobs daily.
             db.execute("INSERT OR IGNORE INTO jobs(kind,source_id,next_at) "
-                       "SELECT 'archive',id,? FROM sessions WHERE archived_at IS NULL AND last_turn_at<?",
+                       "SELECT 'discard',s.id,? FROM sessions s "
+                       "WHERE s.archived_at IS NULL AND s.last_turn_at<? "
+                       "AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id=s.id) "
+                       "AND NOT EXISTS (SELECT 1 FROM capture_sources c WHERE c.session_id=s.id) "
+                       "AND NOT EXISTS (SELECT 1 FROM import_sources i WHERE i.session_id=s.id)",
                        (now, now - 72 * 3600))
 
     def work_one(self) -> bool:
@@ -59,7 +60,7 @@ class Worker:
                             db.execute(f"INSERT OR REPLACE INTO {table}(rowid,embedding) VALUES (?,?)",
                                        (chunk["id"], sqlite_vec.serialize_float32(vector)))
                             db.execute("UPDATE chunks SET embedded=1 WHERE id=?", (chunk["id"],))
-            elif job["kind"] == "archive":
+            elif job["kind"] == "discard":
                 session = self.store.get_session(job["source_id"])
                 if session and session["archived_at"] is None:
                     if session["last_turn_at"] > time.time() - 72 * 3600:
@@ -67,13 +68,7 @@ class Worker:
                     elif not session["turns"]:
                         self.store.discard(session["id"], session["last_turn_at"])
                     else:
-                        try:
-                            turns = session["turns"]
-                            summaries = [self.models.summarize(turns[i:i + SEGMENT_TURNS])
-                                         for i in range(0, len(turns), SEGMENT_TURNS)]
-                            self.store.archive(session["id"], session["last_turn_at"], summaries, TEXT_REPO)
-                        finally:
-                            self.models.unload_text()
+                        pass  # Sessions with turns are kept forever; no summarization.
             else:
                 raise ValueError("Unknown job type")
             with self.store.connect() as db:

@@ -45,8 +45,8 @@ def main():
             from setauket.storage import Store
 
             with Store(config.database).connect() as db:
-                db.execute("UPDATE jobs SET next_at=?,error=NULL WHERE kind IN ('embed','archive')", (time.time(),))
-        print("Local models installed; pending jobs are ready to retry")
+                db.execute("UPDATE jobs SET next_at=?,error=NULL WHERE kind IN ('embed','discard')", (time.time(),))
+        print("Embedding model installed; pending jobs are ready to retry")
     elif args.command.startswith("capture-"):
         from setauket.capture import capture_hook, enabled, set_enabled
 
@@ -130,7 +130,6 @@ def main():
 
         print(json.dumps({"database": str(config.database), "database_exists": config.database.exists(),
                           "embedding_cache_exists": (LocalModels(config.model_dir).embedding_path / "model_optimized.onnx").exists(),
-                          "text_model_exists": LocalModels(config.model_dir).text_path.exists(),
                           "address": f"{config.host}:{config.port}"}, indent=2))
     elif args.command == "doctor":
         from setauket.storage import Store

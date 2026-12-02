@@ -66,7 +66,7 @@ def create_app(config: Config, store: Store | None = None, models: LocalModels |
     store = store or Store(config.database)
     models = models or LocalModels(config.model_dir)
     worker = Worker(store, models)
-    server = MCPServer("setauket", version="0.8.6", instructions=(
+    server = MCPServer("setauket", version="0.9.0", instructions=(
         "Shared, local memory. Register a persistent harness installation key and an agent first. "
         "Submit visible session turns explicitly; connecting alone does not capture transcripts. "
         "Search before assuming a previous decision is current."))
@@ -89,12 +89,12 @@ def create_app(config: Config, store: Store | None = None, models: LocalModels |
         content = clean_blocks(blocks)
         return {"turn_id": await anyio.to_thread.run_sync(store.add_turn, session_id, harness_id, agent_id, source_id, role, content)}
 
-    @server.tool(description="Mark a session ended; new turns may reopen it until archival. An inactive session is summarized after 72 hours. Search_sessions retrieves it later.")
+    @server.tool(description="Mark a session ended; new turns may reopen it. Raw turns are kept and remain searchable indefinitely.")
     async def end_session(session_id: str, harness_id: str) -> dict:
         await anyio.to_thread.run_sync(store.end_session, session_id, harness_id)
         return {"ended": True}
 
-    @server.tool(description="Find past turns, archived summaries, and current decisions/preferences with lexical plus semantic search. Filter by project_key, category (hot/cold/memory), or an after/before date range of ISO dates or datetimes in UTC (a bare date spans its whole day). Omit query to list sessions active in the date range instead; hot and cold matches are dated by their session's own span. Use session_id from results with get_session, or source_id from memory results with get_memory_history. Keyword search still works when models are unavailable.")
+    @server.tool(description="Find past turns, legacy archived summaries, and current decisions/preferences with lexical plus semantic search. Filter by project_key, category (hot/cold/memory), or an after/before date range of ISO dates or datetimes in UTC (a bare date spans its whole day). Omit query to list sessions active in the date range instead; hot and cold matches are dated by their session's own span. Use session_id from results with get_session, or source_id from memory results with get_memory_history. Keyword search still works when models are unavailable.")
     async def search_sessions(query: str | None = None, project_key: str | None = None, category: str | None = None,
                               after: str | None = None, before: str | None = None, limit: int = 10) -> dict:
         start = parse_when(after) if after else None
@@ -115,7 +115,7 @@ def create_app(config: Config, store: Store | None = None, models: LocalModels |
                                                  start, end)
         return {"results": results, "semantic_available": vector is not None}
 
-    @server.tool(description="Retrieve a session by session_id. Hot sessions have turns; archived sessions contain lossy generated summaries, one per 25-turn segment in order, not the original transcript. Session metadata and dates remain available.")
+    @server.tool(description="Retrieve a session by session_id with its raw turns. Sessions archived by versions before 0.9.0 contain lossy generated summaries instead of turns.")
     async def get_session(session_id: str) -> dict:
         return {"session": await anyio.to_thread.run_sync(store.get_session, session_id)}
 
@@ -204,8 +204,7 @@ def create_app(config: Config, store: Store | None = None, models: LocalModels |
 
     @server.custom_route("/config", methods=["GET"])
     async def config_page(request: Request):
-        return render("config.html", config=config, embedding_ready=(models.embedding_path / "model_optimized.onnx").exists(),
-                      text_ready=models.text_path.exists())
+        return render("config.html", config=config, embedding_ready=(models.embedding_path / "model_optimized.onnx").exists())
 
     @server.custom_route("/health", methods=["GET"])
     async def health(request: Request):

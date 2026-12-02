@@ -9,4 +9,4 @@ Start a session with `start_session(harness_id, agent_id, project_key)`, where p
 
 Submit each visible turn with `append_turn(session_id, harness_id, agent_id, source_id, role, blocks)` and a stable source_id so retries are safe. MCP cannot capture turns automatically. Submit only visible user and assistant text; reasoning and thinking blocks are discarded before storage, and never submit tool output. Visible text can still contain secrets.
 
-Close with `end_session(session_id, harness_id)` when work finishes. A new turn reopens an ended session until archival: after 72 hours of inactivity, raw turns are replaced by lossy generated summaries. Use the setauket-memory skill to search past sessions and to store decisions.
+Close with `end_session(session_id, harness_id)` when work finishes. A new turn reopens an ended session. Raw turns are kept indefinitely and remain searchable; sessions that never record a turn are deleted after 72 hours. Use the setauket-memory skill to search past sessions and to store decisions.

@@ -90,7 +90,7 @@ class Store:
             self.path.chmod(0o600)
         with self.connect() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3):
+            if version not in (0, 1, 2, 3, 4):
                 raise ValueError("Unsupported database version; upgrade Setauket before opening it")
             if version == 1:
                 self._rebuild_segmented_summaries(db)
@@ -110,7 +110,11 @@ class Store:
                 raise ValueError("Embedding revision changed; indexes must be rebuilt before continuing")
             if version <= 2:
                 self._prune_empty_archived_sessions(db)
-            db.execute("PRAGMA user_version=3")
+            if version <= 3:
+                # Schema v4: compaction is gone; pending archive jobs would otherwise
+                # retry forever against an unknown job type.
+                db.execute("DELETE FROM jobs WHERE kind='archive'")
+            db.execute("PRAGMA user_version=4")
         self.path.chmod(0o600)
 
     @staticmethod
@@ -295,27 +299,6 @@ class Store:
                               + where + " ORDER BY s.started_at DESC LIMIT ? OFFSET ?", (*params, limit, offset))
             return [dict(row) for row in rows]
 
-    def archive(self, session_id: str, last_turn_at: float, summaries: list[str], model: str) -> bool:
-        """Replace a session's raw turns with ordered per-segment summaries in one transaction."""
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            session = db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
-            if not session or session["archived_at"] is not None or session["last_turn_at"] != last_turn_at:
-                return False
-            now = time.time()
-            first_summary_id = None
-            for segment, content in enumerate(summaries):
-                summary_id = uid()
-                first_summary_id = first_summary_id or summary_id
-                db.execute("INSERT INTO summaries (id,session_id,segment,content,model,created_at) VALUES (?,?,?,?,?,?)",
-                           (summary_id, session_id, segment, content, model, now))
-                self._add_chunks(db, "cold", summary_id, content, now, session["project_id"], session["harness_id"], session["agent_id"])
-            for row in db.execute("SELECT id FROM turns WHERE session_id=?", (session_id,)).fetchall():
-                self._delete_chunks(db, "hot", row[0])
-            db.execute("DELETE FROM turns WHERE session_id=?", (session_id,))
-            db.execute("UPDATE sessions SET summary_id=?, archived_at=? WHERE id=?", (first_summary_id, now, session_id))
-            return True
-
     def discard(self, session_id: str, last_turn_at: float) -> bool:
         """Delete a session that never recorded a turn; atomic against new turns."""
         with self.connect() as db:
@@ -325,7 +308,8 @@ class Store:
                 return False
             if db.execute("SELECT 1 FROM turns WHERE session_id=? LIMIT 1", (session_id,)).fetchone():
                 return False
-            # Capture or import sources still pointing at the session fall back to normal archival.
+            # Capture or import sources still referencing the session keep it; the
+            # worker simply drops its discard job.
             if (db.execute("SELECT 1 FROM capture_sources WHERE session_id=? LIMIT 1", (session_id,)).fetchone()
                     or db.execute("SELECT 1 FROM import_sources WHERE session_id=? LIMIT 1", (session_id,)).fetchone()):
                 return False

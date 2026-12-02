@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,16 +15,8 @@ from setauket.worker import Worker
 
 
 class FakeModels:
-    text_path = Path("/missing")
-
     def embed(self, text, query=False):
         return [0.1] * 384
-
-    def summarize(self, turns):
-        return "Summary of " + str(len(turns)) + " turns"
-
-    def unload_text(self):
-        pass
 
 
 @pytest.fixture
@@ -65,51 +58,31 @@ def test_supersession_scope_and_search(setup):
         store.remember("preference", "Old", harness, agent, supersedes_id=first)
 
 
-def test_archive_is_atomic_and_does_not_delete_recent_changes(setup):
+def test_worker_keeps_turns_and_discards_empty_after_idle(setup):
     store, harness, agent = setup
     session = store.start_session(harness, agent, "project")
-    store.add_turn(session, harness, agent, "one", "user", "Original turn")
-    old_stamp = store.get_session(session)["last_turn_at"]
-    store.add_turn(session, harness, agent, "two", "assistant", "New turn")
-    assert not store.archive(session, old_stamp, ["outdated summary"], "fake")
-    assert len(store.get_session(session)["turns"]) == 2
-    assert store.archive(session, store.get_session(session)["last_turn_at"], ["Faithful summary"], "fake")
-    assert not store.archive(session, old_stamp, ["again"], "fake")
-    assert store.get_session(session)["turns"] == []
-    assert store.search_rows("Original") == []
-    assert store.search_rows("Faithful")[0]["session_id"] == session
-
-
-def test_archive_stores_one_summary_per_segment(setup):
-    store, harness, agent = setup
-    session = store.start_session(harness, agent)
-    for n in range(30):
-        store.add_turn(session, harness, agent, f"t{n}", "user", f"Turn {n}")
-    stamp = store.get_session(session)["last_turn_at"]
-    assert store.archive(session, stamp, ["First segment", "Second segment"], "fake")
-    archived = store.get_session(session)
-    assert [(s["segment"], s["content"]) for s in archived["summaries"]] == [
-        (0, "First segment"), (1, "Second segment")]
-    assert archived["turns"] == []
-    assert store.search_rows("Second segment")[0]["session_id"] == session
-
-
-def test_worker_retries_and_completes_archive(setup):
-    store, harness, agent = setup
-    session = store.start_session(harness, agent)
-    store.add_turn(session, harness, agent, "one", "user", "Hello")
+    store.add_turn(session, harness, agent, "one", "user", "needle in a haystack turn")
+    empty = store.start_session(harness, agent, "project")
     with store.connect() as db:
-        db.execute("UPDATE sessions SET last_turn_at=last_turn_at-? WHERE id=?", (73 * 3600, session))
+        db.execute("UPDATE sessions SET last_turn_at=last_turn_at-? WHERE id IN (?,?)", (73 * 3600, session, empty))
     worker = Worker(store, FakeModels())
     worker.sweep()
+    with store.connect() as db:
+        # Sessions with turns must not queue no-op discard jobs.
+        assert db.execute("SELECT count(*) FROM jobs WHERE kind='discard' AND source_id=?",
+                          (session,)).fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM jobs WHERE kind='discard' AND source_id=?",
+                          (empty,)).fetchone()[0] == 1
     while worker.work_one():
         pass
-    assert [s["content"] for s in store.get_session(session)["summaries"]] == ["Summary of 1 turns"]
+    assert store.get_session(session)["turns"][0]["content"] == "needle in a haystack turn"
+    assert store.search_rows("needle")[0]["session_id"] == session
+    assert store.get_session(empty) is None
     with store.connect() as db:
         assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 0
 
 
-def test_worker_deletes_empty_sessions_instead_of_archiving(setup):
+def test_worker_deletes_empty_sessions(setup):
     store, harness, agent = setup
     session = store.start_session(harness, agent, "project")
     with store.connect() as db:
@@ -141,9 +114,15 @@ def test_version_two_database_prunes_empty_archives(tmp_path):
     agent = store.register_agent(harness, "main")
     kept = store.start_session(harness, agent)
     store.add_turn(kept, harness, agent, "one", "user", "Real work")
-    assert store.archive(kept, store.get_session(kept)["last_turn_at"], ["Real summary"], "fake")
+    session = store.get_session(kept)
+    stamp = session["last_turn_at"]
+    with store.connect() as db:
+        db.execute("INSERT INTO summaries (id,session_id,segment,content,model,created_at) VALUES ('kept-summary',?,0,'Real summary','fake',?)",
+                   (kept, stamp))
+        db.execute("UPDATE sessions SET summary_id='kept-summary', archived_at=? WHERE id=?", (stamp, kept))
     emptied = store.start_session(harness, agent)
-    assert store.archive(emptied, store.get_session(emptied)["last_turn_at"], [], "fake")
+    with store.connect() as db:
+        db.execute("UPDATE sessions SET summary_id='none', archived_at=last_turn_at WHERE id=?", (emptied,))
     with store.connect() as db:
         db.execute("PRAGMA user_version=2")
     reopened = Store(path)
@@ -151,41 +130,24 @@ def test_version_two_database_prunes_empty_archives(tmp_path):
     assert reopened.get_session(emptied) is None
 
 
-def test_worker_summarizes_each_25_turn_segment(setup):
-    store, harness, agent = setup
-    session = store.start_session(harness, agent)
-    for n in range(30):
-        store.add_turn(session, harness, agent, f"t{n}", "user", f"Turn {n}")
-    with store.connect() as db:
-        db.execute("UPDATE sessions SET last_turn_at=last_turn_at-? WHERE id=?", (73 * 3600, session))
-    worker = Worker(store, FakeModels())
-    worker.sweep()
-    while worker.work_one():
-        pass
-    summaries = store.get_session(session)["summaries"]
-    assert [s["content"] for s in summaries] == ["Summary of 25 turns", "Summary of 5 turns"]
-    assert [s["segment"] for s in summaries] == [0, 1]
-    assert store.get_session(session)["turns"] == []
-
-
-def test_worker_failure_keeps_unsummarized_history(setup):
+def test_worker_retries_failed_embed(setup):
     store, harness, agent = setup
     session = store.start_session(harness, agent)
     store.add_turn(session, harness, agent, "event", "user", "Keep this")
     with store.connect() as db:
         db.execute("UPDATE sessions SET last_turn_at=last_turn_at-? WHERE id=?", (73 * 3600, session))
-        db.execute("DELETE FROM jobs WHERE kind='embed'")
 
     class BrokenModels(FakeModels):
-        def summarize(self, turns):
+        def embed(self, text, query=False):
             raise RuntimeError("Unavailable")
 
     worker = Worker(store, BrokenModels())
     worker.sweep()
+    # Embed jobs run before discard jobs; the failed embed is retried, not lost.
     assert worker.work_one()
     assert store.get_session(session)["turns"][0]["content"] == "Keep this"
     with store.connect() as db:
-        job = db.execute("SELECT attempts,error FROM jobs WHERE kind='archive'").fetchone()
+        job = db.execute("SELECT attempts,error FROM jobs WHERE kind='embed'").fetchone()
         assert job["attempts"] == 1
         assert job["error"] == "Unavailable"
 
@@ -206,40 +168,6 @@ def test_rebuild_indexes_restores_search(setup):
     assert worker.work_one()
     assert store.search_rows("unlikely-word", vector=[0.1] * 384)
 
-
-def test_summary_subprocess_uses_private_prompt_file(tmp_path, monkeypatch):
-    model = LocalModels(tmp_path)
-    private_content = "user: private test phrase"
-
-    def fake_run(command, **kwargs):
-        assert private_content not in " ".join(command)
-        prompt = Path(command[command.index("-f") + 1])
-        output = Path(command[command.index("-o") + 1])
-        assert prompt.read_text() == private_content
-        output.write_text(f"User:\n{private_content}\n\nAssistant:\nFaithful summary.\n")
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr("setauket.models.subprocess.run", fake_run)
-    assert model._complete("Summarize", private_content) == "Faithful summary."
-
-
-def test_summary_normalizes_echo_hostile_content(tmp_path, monkeypatch):
-    # Stored tool output can contain carriage returns (git progress bars) and NUL bytes;
-    # llama-cli rewrites CR at some token boundaries and truncates the prompt at a NUL.
-    model = LocalModels(tmp_path)
-    hostile = "git output\rprogress\r\ndone\x00tail"
-    normalized = "git output\nprogress\ndonetail"
-
-    def fake_run(command, **kwargs):
-        assert "--no-escape" in command  # escape processing would rewrite backslash sequences first
-        prompt = Path(command[command.index("-f") + 1])
-        output = Path(command[command.index("-o") + 1])
-        assert prompt.read_text() == normalized
-        output.write_text(f"User:\n{normalized}\n\nAssistant:\nFaithful summary.\n")
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr("setauket.models.subprocess.run", fake_run)
-    assert model._complete("Summarize", hostile) == "Faithful summary."
 
 
 def test_reasoning_is_discarded():
@@ -321,21 +249,6 @@ def test_list_sessions_by_date_range(setup):
     assert [s["id"] for s in store.list_sessions(project_key="other", after=1789000000)] == [november]
 
 
-def test_search_date_range_judges_sessions_not_write_time(setup):
-    store, harness, agent = setup
-    early = store.start_session(harness, agent)
-    late = store.start_session(harness, agent)
-    store.add_turn(early, harness, agent, "one", "user", "orbit deployment notes")
-    store.add_turn(late, harness, agent, "one", "user", "orbit deployment notes")
-    with store.connect() as db:
-        db.execute("UPDATE sessions SET started_at=?,last_turn_at=? WHERE id=?", (1000000000, 1000000100, early))
-        db.execute("UPDATE sessions SET started_at=?,last_turn_at=? WHERE id=?", (1400000000, 1400000100, late))
-    # Archiving rewrites the chunk set at write time (today) for a session that ran in 2001.
-    assert store.archive(early, 1000000100, ["Orbit summary"], "fake")
-    assert {h["session_id"] for h in store.search_rows("orbit")} == {early, late}
-    assert [h["session_id"] for h in store.search_rows("orbit", after=900000000, before=1100000000)] == [early]
-    assert [h["session_id"] for h in store.search_rows("orbit", after=1300000000, before=1500000000)] == [late]
-
 
 def test_date_filters_in_ui(setup, tmp_path):
     store, harness, agent = setup
@@ -387,16 +300,52 @@ def test_mcp_search_sessions_accepts_date_range(setup, tmp_path):
         assert old in [s["id"] for s in call({})["sessions"]]  # dateless call lists recent sessions
 
 
-def test_schema_is_version_three_and_reopens_without_migration(tmp_path):
+def test_search_date_range_judges_sessions_not_write_time(setup):
+    store, harness, agent = setup
+    early = store.start_session(harness, agent)
+    late = store.start_session(harness, agent)
+    store.add_turn(early, harness, agent, "one", "user", "orbit deployment notes")
+    store.add_turn(late, harness, agent, "one", "user", "orbit deployment notes")
+    with store.connect() as db:
+        db.execute("UPDATE sessions SET started_at=?,last_turn_at=? WHERE id=?", (1000000000, 1000000100, early))
+        db.execute("UPDATE sessions SET started_at=?,last_turn_at=? WHERE id=?", (1400000000, 1400000100, late))
+        # Simulate a legacy archived session: raw turn and hot chunk removed, replaced by a
+        # cold chunk written today for a session that ran in 2001.
+        db.execute("DELETE FROM chunks WHERE category='hot' AND source_id IN (SELECT id FROM turns WHERE session_id=?)", (early,))
+        db.execute("DELETE FROM turns WHERE session_id=?", (early,))
+        db.execute("INSERT INTO summaries (id,session_id,segment,content,model,created_at) "
+                   "VALUES ('early-summary',?,0,'Orbit summary','fake',?)", (early, 1000000100))
+        store._add_chunks(db, "cold", "early-summary", "Orbit summary", time.time(),
+                          store.get_session(early)["project_id"], harness, agent)
+        db.execute("UPDATE sessions SET summary_id='early-summary', archived_at=? WHERE id=?", (1000000100, early))
+    assert {h["session_id"] for h in store.search_rows("orbit")} == {early, late}
+    assert [h["session_id"] for h in store.search_rows("orbit", after=900000000, before=1100000000)] == [early]
+    assert [h["session_id"] for h in store.search_rows("orbit", after=1300000000, before=1500000000)] == [late]
+
+
+def test_schema_is_version_four_and_reopens_without_migration(tmp_path):
     path = tmp_path / "setauket.sqlite3"
     store = Store(path)
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
     assert Store(path).get_session("unknown") is None
     with store.connect() as db:
         db.execute("PRAGMA user_version=99")
     with pytest.raises(ValueError, match="Unsupported database version"):
         Store(path)
+
+
+def test_version_three_database_drops_pending_archive_jobs(tmp_path):
+    path = tmp_path / "setauket.sqlite3"
+    store = Store(path)
+    with store.connect() as db:
+        db.execute("INSERT INTO jobs(kind,source_id,attempts,error,next_at) VALUES ('archive','x',0,NULL,?)",
+                   (time.time() - 3600,))
+        db.execute("PRAGMA user_version=3")
+    reopened = Store(path)
+    with reopened.connect() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("SELECT count(*) FROM jobs WHERE kind='archive'").fetchone()[0] == 0
 
 
 def test_version_one_database_migrates_summaries_to_segments(tmp_path):
@@ -406,7 +355,13 @@ def test_version_one_database_migrates_summaries_to_segments(tmp_path):
     agent = store.register_agent(harness, "main")
     session = store.start_session(harness, agent)
     store.add_turn(session, harness, agent, "one", "user", "Original turn")
-    assert store.archive(session, store.get_session(session)["last_turn_at"], ["Faithful summary"], "fake")
+    stamp = store.get_session(session)["last_turn_at"]
+    with store.connect() as db:
+        db.execute("INSERT INTO summaries (id,session_id,segment,content,model,created_at) VALUES ('legacy-summary',?,0,'Faithful summary','fake',?)",
+                   (session, stamp))
+        store._add_chunks(db, "cold", "legacy-summary", "Faithful summary", stamp,
+                          store.get_session(session)["project_id"], harness, agent)
+        db.execute("UPDATE sessions SET summary_id='legacy-summary', archived_at=? WHERE id=?", (stamp, session))
     raw = sqlite3.connect(path)
     try:
         # Rewind the database to the schema-v1 summaries shape and version.
@@ -422,7 +377,7 @@ def test_version_one_database_migrates_summaries_to_segments(tmp_path):
         raw.close()
     migrated = Store(path)
     with migrated.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     summaries = migrated.get_session(session)["summaries"]
     assert [(s["segment"], s["content"]) for s in summaries] == [(0, "Faithful summary")]

@@ -67,15 +67,18 @@ def test_missing_prompt_id_repeated_prompt_and_archived_segment(tmp_path):
     store = Store(config.database)
     with store.connect() as db:
         session_id = db.execute("SELECT id FROM sessions").fetchone()[0]
-    assert len(store.get_session(session_id)["turns"]) == 4
-    session = store.get_session(session_id)
-    assert store.archive(session_id, session["last_turn_at"], ["Earlier answers"], "fake")
-    assert not capture_hook(config, reply)  # No duplicate after the raw turns expire.
+        assert len(store.get_session(session_id)["turns"]) == 4
+        # Simulate a legacy archived session: no raw turns remain for dedupe.
+        db.execute("UPDATE sessions SET archived_at=1, summary_id='legacy' WHERE id=?", (session_id,))
+        db.execute("DELETE FROM turns WHERE session_id=?", (session_id,))
+    assert not capture_hook(config, reply)  # No duplicate against the captured events.
     assert capture_hook(config, event("UserPromptSubmit", tmp_path, prompt="New prompt", prompt_id="new-id"))
     with store.connect() as db:
         assert db.execute("SELECT segment FROM capture_sources").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM sessions").fetchone()[0] == 2
-    assert store.get_session(session_id)["summaries"][0]["content"] == "Earlier answers"
+    with store.connect() as db:
+        new_id = db.execute("SELECT id FROM sessions WHERE id!=? ORDER BY started_at DESC LIMIT 1", (session_id,)).fetchone()[0]
+    assert [t["content"] for t in store.get_session(new_id)["turns"]] == ["New prompt"]
 
 
 def test_prompt_id_reuse_with_different_content_rejected(tmp_path):

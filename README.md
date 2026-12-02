@@ -2,11 +2,11 @@
 
 **This is still _very_ experimental. I'm still working on the plugin to get harnesses to reliably connect and send turns. The MCP works though!**
 
-Local, cross-harness memory for coding agents. A single ASGI process serves a Streamable HTTP MCP endpoint (`/mcp`) and a read-only browser (`/`). Submitted session turns are searchable for three days after inactivity; then they are summarized and raw turns are removed. Decisions and preferences remain versioned until explicitly superseded.
+Local, cross-harness memory for coding agents. A single ASGI process serves a Streamable HTTP MCP endpoint (`/mcp`) and a read-only browser (`/`). Submitted session turns are kept and searchable indefinitely; only sessions that never recorded a turn are deleted, after 72 hours. Decisions and preferences remain versioned until explicitly superseded.
 
 **Setauket is a context store only.** Durable messaging between agents is a separate project, [Clothesline](https://github.com/kplawver/clothesline), on port 19004. You can install either service without the other.
 
-**Status: 0.8.3.** Connecting to MCP does not capture sessions. Claude Code, Codex, Devin CLI, GitHub Copilot CLI, OpenCode, Cline, and OMP offer optional per-project live capture (see the harness table below); other clients must explicitly submit turns or opt in to an existing-session importer. Never submit secrets or private reasoning as text blocks.
+**Status: 0.9.0.** Connecting to MCP does not capture sessions. Claude Code, Codex, Devin CLI, GitHub Copilot CLI, OpenCode, Cline, and OMP offer optional per-project live capture (see the harness table below); other clients must explicitly submit turns or opt in to an existing-session importer. Never submit secrets or private reasoning as text blocks.
 
 ## Why "Setauket"?
 
@@ -17,7 +17,7 @@ Naming things is hard. Starting with my other project, [Tallmadge](https://tallm
 ```sh
 brew tap kplawver/tap
 brew install setauket
-setauket setup  # downloads ~67 MB embeddings and ~676 MB GGUF, once
+setauket setup  # downloads ~67 MB embedding model, once
 brew services start setauket
 ```
 
@@ -25,17 +25,16 @@ Open http://127.0.0.1:19005/ for the browser and connect agents to http://127.0.
 
 ## Development
 
-Requires Python 3.12 or 3.13 and Homebrew's `llama.cpp` for local session summaries (`brew install llama.cpp`). Native `llama-cpp-python` proved too slow to build reliably on the test machine, so summarization invokes the bottled `llama-cli` as a short-lived local subprocess; the HTTP and browser interfaces remain in one process.
+Requires Python 3.12 or 3.13. The HTTP and browser interfaces stay in one process; embedding inference runs in a background worker thread.
 
 ```sh
 uv venv --python 3.12
-brew install llama.cpp
 uv pip install --python .venv/bin/python -e '.[dev]'
-.venv/bin/setauket setup  # downloads ~67 MB embedding model and ~676 MB GGUF
+.venv/bin/setauket setup  # downloads ~67 MB embedding model, once
 .venv/bin/setauket serve
 ```
 
-`setauket setup` downloads both models explicitly, verifies their pinned SHA-256 hashes, and retries previously blocked jobs. The server does not download models when processing requests. Without installed models, keyword search and session submission work, but embedding jobs and archive jobs remain pending and retry until dependencies are available. `setauket doctor` shows failed jobs.
+`setauket setup` downloads the embedding model explicitly, verifies its pinned SHA-256 hash, and retries previously blocked jobs. The server does not download models when processing requests. Without installed models, keyword search and session submission work, but embedding jobs remain pending and retry until the model is available. `setauket doctor` shows failed jobs.
 
 UI: http://127.0.0.1:19005/ · MCP: http://127.0.0.1:19005/mcp
 
@@ -76,7 +75,7 @@ Neither MCP transport sessions nor model-facing harness names act as authenticat
 
 ## Retention and search
 
-After 72 hours without new turns, a daily sweep schedules an archive job. The session is compacted in 25-turn segments: one summary per segment is indexed before raw turns and their search indexes are deleted in one database transaction. Bounded segments keep each summarizer call small so long sessions cannot degenerate into echoing or truncating output. Sessions that never recorded a turn are deleted outright instead of archived. Failed summary jobs keep the originals and show errors in the dashboard. Generated summaries are lossy and should not be promoted automatically into preferences. Original turn content and associated source event IDs are no longer available after archival; project, session dates, and attribution remain.
+Sessions are never compacted: raw turns and their keyword and vector indexes are kept forever. A daily sweep queues cleanup jobs for sessions idle past 72 hours, deleting only those that never recorded a turn. Summaries written by versions before 0.9.0 remain in the database and stay searchable as legacy 'cold' content; they are lossy and must never be promoted automatically into preferences.
 
 FTS5 handles literal keyword queries; sqlite-vec adds local semantic search when embeddings are installed and processed. The web UI uses keyword search. All content remains on this machine except model downloads from Hugging Face.
 
@@ -98,9 +97,9 @@ setauket import-opencode --source ~/.local/share/opencode/opencode.db --session-
 
 Omit `--dry-run` to import. `--list` prints only IDs, not titles or message content. Pi and OMP import the active tree branch; Claude Code imports the main branch, or a **separately selected** `subagents/agent-*.jsonl` file with distinct agent attribution. Codex imports visible conversation events, not duplicate response items. Zed and OpenCode databases are opened **read-only** and require a specific thread/session ID. Zed does not provide per-message dates in its thread data, so imported turns use the thread snapshot's update time.
 
-Only visible user and assistant text is copied. Structured thinking/reasoning, system prompts, tool arguments and results, attachments/images, and alternative branches are excluded. **This is not a secret scanner:** visible text can still contain secrets; review sessions before importing. Each batch of turns and its checkpoint is atomic, and re-imports add only new turns. If previously imported text changes or a branch is replaced, Setauket refuses to silently mix histories. Once a session is archived, new turns start a separate segment. Session files are limited to 50 MiB and individual visible turns to 250,000 characters.
+Only visible user and assistant text is copied. Structured thinking/reasoning, system prompts, tool arguments and results, attachments/images, and alternative branches are excluded. **This is not a secret scanner:** visible text can still contain secrets; review sessions before importing. Each batch of turns and its checkpoint is atomic, and re-imports add only new turns. If previously imported text changes or a branch is replaced, Setauket refuses to silently mix histories. For sessions archived by versions before 0.9.0, new turns start a separate segment. Session files are limited to 50 MiB and individual visible turns to 250,000 characters.
 
-Original harness files/databases are never modified. Historical imports may be archived at the next daily sweep based on their original timestamps. There is no background scanning of saved session files.
+Original harness files/databases are never modified. There is no background scanning of saved session files.
 
 ## Installing the skills and MCP server
 
@@ -209,7 +208,10 @@ Both stores must be importable, so install both packages first: `uv pip install 
 
 The script copies session history here and conversations and messages to Clothesline, keeps harness, agent, and project IDs identical in both so an agent keeps its identity, and leaves already-embedded vectors intact so nothing needs re-embedding. It refuses to overwrite existing outputs, refuses a source that is not schema v5, and refuses to split if the legacy database was indexed with a different embedding model than Setauket pins. It then verifies row counts, `integrity_check`, and `foreign_key_check` on both sides and prints a reconciliation table.
 
-Setauket's schema is at version 3: v3 prunes sessions archived empty by older versions, v2 replaced the one-summary-per-session table with ordered per-segment summaries, and v1 databases migrate in place on first open. There are no migrations from schema v5, because after the split no legacy schema remains.
+Setauket's schema is at version 4: v4 removes pending archive jobs, v3 pruned sessions archived empty by older versions, v2 replaced the one-summary-per-session table with ordered per-segment summaries, and v1 databases migrate in place on first open. There are no migrations from schema v5, because after the split no legacy schema remains.
+## Release notes for 0.9.0
+
+Sessions are no longer compacted: raw turns and their search indexes are kept forever, and only sessions that never record a turn are deleted (after 72 hours idle). The summarizer model, the llama-cli dependency, and its ~676 MB download are removed. A schema-v4 migration drops pending archive jobs on first open. Existing summaries remain searchable as legacy 'cold' content.
 
 ## Release notes for 0.8.3
 
