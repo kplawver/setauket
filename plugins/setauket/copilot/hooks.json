@@ -1,24 +1,19 @@
 {
-  "userPromptSubmitted": [
-    {
-      "hooks": [
-        {
-          "type": "command",
-          "command": "setauket capture-copilot --hook",
-          "timeout": 10
-        }
-      ]
-    }
-  ],
-  "agentStop": [
-    {
-      "hooks": [
-        {
-          "type": "command",
-          "command": "setauket capture-copilot --hook",
-          "timeout": 10
-        }
-      ]
-    }
-  ]
+  "version": 1,
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "type": "command",
+        "command": "setauket capture-copilot --hook",
+        "timeoutSec": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "setauket capture-copilot --hook",
+        "timeoutSec": 10
+      }
+    ]
+  }
 }

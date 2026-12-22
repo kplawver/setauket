@@ -259,6 +259,17 @@ def test_devin_capture_needs_project_env_and_skips_missing_reply(tmp_path, monke
         Store(config.database).capture_turn("bogus", str(tmp_path), "s", None, "user", "x")
 
 
+def test_copilot_documented_payloads_capture_prompts_only(tmp_path):
+    config = Config(data_dir=tmp_path / "data")
+    set_enabled(config, tmp_path, True, "copilot")
+    common = {"session_id": "copilot-1", "timestamp": "2026-12-22T00:00:00Z", "cwd": str(tmp_path)}
+    prompt = {**common, "hook_event_name": "UserPromptSubmit", "prompt": "Copilot prompt"}
+    stop = {**common, "hook_event_name": "Stop", "transcript_path": "/nonexistent/private.jsonl",
+            "stop_reason": "end_turn", "stop_hook_active": False}
+    assert capture_hook(config, prompt, "copilot")
+    assert not capture_hook(config, stop, "copilot")  # The payload carries no reply text.
+
+
 def test_copilot_capture_tolerates_event_and_field_variants(tmp_path):
     config = Config(data_dir=tmp_path / "data")
     set_enabled(config, tmp_path, True, "copilot")
@@ -375,12 +386,17 @@ def test_plugin_files_are_valid_json():
     assert set(hooks["hooks"]) == {"UserPromptSubmit", "Stop"}
     assert {hook["command"] for group in hooks["hooks"].values() for hook in group[0]["hooks"]} == {"setauket"}
     assert codex_manifest["hooks"] == "./codex/hooks.json"
-    for harness, path, wrapper in (("codex", "codex/hooks.json", True), ("devin", "devin/hooks.v1.json", False),
-                                   ("copilot", "copilot/hooks.json", False)):
+    for harness, path, wrapper in (("codex", "codex/hooks.json", True), ("devin", "devin/hooks.v1.json", False)):
         document = json.loads((plugin / path).read_text())
         events = document["hooks"] if wrapper else document
         commands = {hook["command"] for group in events.values() for hook in group[0]["hooks"]}
         assert commands == {f"setauket capture-{harness} --hook"}, path
+    copilot = json.loads((plugin / "copilot/hooks.json").read_text())
+    assert copilot["version"] == 1
+    # Copilot sends hook_event_name and session_id only for PascalCase event names.
+    assert set(copilot["hooks"]) == {"UserPromptSubmit", "Stop"}
+    assert {hook["command"] for hooks in copilot["hooks"].values() for hook in hooks} == {
+        "setauket capture-copilot --hook"}
     assert (plugin / "skills/setauket-memory/SKILL.md").exists()
     # Tallmadge copies only the plugin directory, so a symlink out of it would dangle.
     integrations = json.loads((plugin / ".tallmadge-plugin/plugin.json").read_text())["integrations"]
