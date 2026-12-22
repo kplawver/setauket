@@ -1,6 +1,6 @@
 {
   "name": "setauket-omp",
-  "version": "0.8.3",
+  "version": "0.10.0",
   "private": true,
   "description": "Opt-in Setauket turn capture for Oh My Pi",
   "pi": {

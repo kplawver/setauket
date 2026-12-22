@@ -6,7 +6,7 @@ Local, cross-harness memory for coding agents. A single ASGI process serves a St
 
 **Setauket is a context store only.** Durable messaging between agents is a separate project, [Clothesline](https://github.com/kplawver/clothesline), on port 19004. You can install either service without the other.
 
-**Status: 0.9.0.** Connecting to MCP does not capture sessions. Claude Code, Codex, Devin CLI, GitHub Copilot CLI, OpenCode, Cline, and OMP offer optional per-project live capture (see the harness table below); other clients must explicitly submit turns or opt in to an existing-session importer. Never submit secrets or private reasoning as text blocks.
+**Status: 0.10.0.** Connecting to MCP does not capture sessions. Claude Code, Codex, Devin CLI, GitHub Copilot CLI, OpenCode, Cline, and OMP offer optional per-project live capture (see the harness table below); other clients must explicitly submit turns or opt in to an existing-session importer. Never submit secrets or private reasoning as text blocks.
 
 ## Why "Setauket"?
 
@@ -209,6 +209,15 @@ Both stores must be importable, so install both packages first: `uv pip install 
 The script copies session history here and conversations and messages to Clothesline, keeps harness, agent, and project IDs identical in both so an agent keeps its identity, and leaves already-embedded vectors intact so nothing needs re-embedding. It refuses to overwrite existing outputs, refuses a source that is not schema v5, and refuses to split if the legacy database was indexed with a different embedding model than Setauket pins. It then verifies row counts, `integrity_check`, and `foreign_key_check` on both sides and prints a reconciliation table.
 
 Setauket's schema is at version 4: v4 removes pending archive jobs, v3 pruned sessions archived empty by older versions, v2 replaced the one-summary-per-session table with ordered per-segment summaries, and v1 databases migrate in place on first open. There are no migrations from schema v5, because after the split no legacy schema remains.
+
+## Release notes for 0.10.0
+
+Adds a Tallmadge manifest, so `clpr` 0.12.0 or newer delivers the right hook file or extension to Claude Code, Codex, Copilot CLI, OMP, and OpenCode. The OMP extension and OpenCode plugin now live inside `plugins/setauket/`; the old `integrations/` paths are symlinks to them and still work from a checkout.
+
+Fixes the Copilot CLI hooks, whose file did not match Copilot's documented format or payload fields. If you copied `copilot/hooks.json` by hand, copy it again. Copilot's `Stop` payload has no reply text, so only prompts are captured there.
+
+No database change.
+
 ## Release notes for 0.9.0
 
 Sessions are no longer compacted: raw turns and their search indexes are kept forever, and only sessions that never record a turn are deleted (after 72 hours idle). The summarizer model, the llama-cli dependency, and its ~676 MB download are removed. A schema-v4 migration drops pending archive jobs on first open. Existing summaries remain searchable as legacy 'cold' content.
