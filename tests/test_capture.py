@@ -382,6 +382,13 @@ def test_plugin_files_are_valid_json():
         commands = {hook["command"] for group in events.values() for hook in group[0]["hooks"]}
         assert commands == {f"setauket capture-{harness} --hook"}, path
     assert (plugin / "skills/setauket-memory/SKILL.md").exists()
+    # Tallmadge copies only the plugin directory, so a symlink out of it would dangle.
+    integrations = json.loads((plugin / ".tallmadge-plugin/plugin.json").read_text())["integrations"]
+    assert integrations.pop("claude") == "."
+    assert set(integrations) == {"codex", "copilot", "omp", "opencode"}
+    for paths in integrations.values():
+        for path in [paths] if isinstance(paths, str) else paths:
+            assert (plugin / path).is_file() and not (plugin / path).is_symlink(), path
     omp = root / "integrations/omp"
     package = json.loads((omp / "package.json").read_text())
     assert package["pi"]["extensions"] == ["./extensions/setauket.ts"]

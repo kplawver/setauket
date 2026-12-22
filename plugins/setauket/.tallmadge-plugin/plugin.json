@@ -1,0 +1,9 @@
+{
+  "integrations": {
+    "claude": ".",
+    "codex": "./codex/hooks.json",
+    "copilot": "./copilot/hooks.json",
+    "omp": ["./omp/extensions/setauket.ts"],
+    "opencode": ["./opencode/setauket.ts"]
+  }
+}

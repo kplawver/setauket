@@ -16,9 +16,10 @@ Local, cross-harness context storage for coding agents. One ASGI process serves 
 | `src/setauket/cli.py` | `serve`, `setup`, `status`, `doctor`, `backup`, `rebuild-index`, `import-*`, `capture-*`. |
 | `scripts/split_legacy_db.py` | One-shot migration from the old combined Clothesline database. Not on the CLI. |
 | `.agents/skills/` | Generic `.agents` standard. Each entry is a symlink into the plugin's `skills/`. |
-| `plugins/setauket/` | One bundle for hook-capable harnesses. Holds the Claude Code plugin manifest (`.claude-plugin/`), the Codex plugin manifest (`.codex-plugin/` + `codex/hooks.json`), Devin (`devin/hooks.v1.json`) and Copilot CLI (`copilot/hooks.json`) hook configs, the real skill files, `.mcp.json`, and an `agents.md` fragment Tallmadge composes into `~/.agents/agents.md`. |
-| `integrations/omp/` | Oh My Pi extension and skill. Its `skills/` entry is a symlink into the plugin. |
-| `integrations/opencode/` | OpenCode plugin (`setauket.ts`). Users copy or symlink it into `.opencode/plugins/`. |
+| `plugins/setauket/` | One bundle for hook-capable harnesses. Holds the Claude Code plugin manifest (`.claude-plugin/`), the Codex plugin manifest (`.codex-plugin/` + `codex/hooks.json`), Devin (`devin/hooks.v1.json`) and Copilot CLI (`copilot/hooks.json`) hook configs, the real Oh My Pi extension and OpenCode plugin files, the real skill files, `.mcp.json`, and an `agents.md` fragment Tallmadge composes into `~/.agents/agents.md`. |
+| `plugins/setauket/.tallmadge-plugin/plugin.json` | Maps each harness to its hook file or extension so `clpr` delivers the right one. Every path must be a real file inside the plugin: Tallmadge copies only that directory. |
+| `integrations/omp/` | Oh My Pi package. Its extension and `skills/` entries are symlinks into the plugin. |
+| `integrations/opencode/` | Symlink to the OpenCode plugin (`setauket.ts`). Users copy or symlink it into `.opencode/plugins/`. |
 | `integrations/cline/` | Cline plugin package (`setauket.ts` + `package.json`). Its `skills/` entry is a symlink into the plugin. |
 
 The links run from `.agents/` and the integrations into the plugin, not the reverse, because `claude plugin validate --strict` treats a symlinked plugin component as a warning it will not follow. One copy of the text serves all readers.
